@@ -197,6 +197,9 @@ does code review][ccr]), scaled to one person's repos.
    `at` pins the commit under review when the PR has moved past it or
    merged, as when a round is replayed; the head the PR reports then
    does not count.
+   `asOf` goes with it: the description is read as it stood at that time,
+   from the PR's edit history, and only comments and reviews from before
+   it count as earlier rounds.
    On a re-review the scope step also collects the findings earlier rounds
    left on the PR (each inline comment carries a `<!-- finding: KEY -->`
    line, and a review body lists the keys it settled), and a classifier

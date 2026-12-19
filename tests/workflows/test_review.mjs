@@ -419,3 +419,16 @@ function responder({ scope: sc = scope, tier = 'medium', needsPerson = false, fi
   assert.doesNotMatch(plain.calls.find(c => c.label === 'scope').prompt, /The commit under review is/)
   console.log('ok   review: at pins the reviewed commit and the repo comes from gh')
 }
+
+// 14. asOf shows the PR's description and earlier comments as they were when the replayed round ran
+{
+  const { calls } = await run('review', { target: '42', at: 'feedfacefeedface', asOf: '2026-12-05T20:12:00Z', since: 'aaaa111', round: 2 }, responder({}))
+  const sc = calls.find(c => c.label === 'scope').prompt
+  assert.match(sc, /replays one that ran at 2026-12-05T20:12:00Z/)
+  assert.match(sc, /userContentEdits/)
+  assert.match(sc, /newest one at or before 2026-12-05T20:12:00Z/)
+  assert.match(sc, /only comments created, and review bodies submitted, at or before 2026-12-05T20:12:00Z/)
+  const plain = await run('review', { target: '42', since: 'aaaa111', round: 2 }, responder({}))
+  assert.doesNotMatch(plain.calls.find(c => c.label === 'scope').prompt, /userContentEdits/)
+  console.log('ok   review: asOf rewinds the description and the earlier comments for a replay')
+}

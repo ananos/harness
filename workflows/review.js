@@ -1,7 +1,7 @@
 export const meta = {
   name: 'review',
   description: 'Review a PR the way the Claude Code team does: parallel finders, a vote per finding, a risk tier, a report; with fix:true it fixes and re-reviews until clean; posts only on post:true',
-  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, base, depth, fix, since, round, posted, post, voice, context, models}. at pins the commit under review when the PR has moved past it. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
+  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, asOf, base, depth, fix, since, round, posted, post, voice, context, models}. at pins the commit under review when the PR has moved past it; asOf (an ISO time) shows the PR description and earlier comments as they were then, for a replayed round. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
   phases: [
     { title: 'Scope', detail: 'sonnet reads the diff, intent, CLAUDE.md and REVIEW.md; sets the risk tier; on a re-review classifies every earlier finding' },
     { title: 'Find', detail: 'opus finders hunt bugs in parallel; a separate security lane; a verifier checks the description against the code' },
@@ -210,7 +210,11 @@ const scope = await agent(
   '- Pull the Testing and How to revert sections from the PR body when they exist.\n' +
   (A.since ? `- previous: the inline review comments on the PR by the account \`gh api user --jq .login\` is logged in as (\`gh api repos/<repo>/pulls/<n>/comments --paginate\`), oldest first. ` +
     'Key: the KEY in a first line `<!-- finding: KEY -->`, else file:line: first sentence. Drop a comment whose key is listed in a `<!-- settled: KEY | KEY -->` line of a later review body by the same account (`gh api repos/<repo>/pulls/<n>/reviews`).\n' +
-    `- rebased: true when \`git merge-base --is-ancestor ${A.since} HEAD\` fails.` : '- previous: empty. rebased: false.'),
+    `- rebased: true when \`git merge-base --is-ancestor ${A.since} HEAD\` fails.` : '- previous: empty. rebased: false.') +
+  (A.asOf ? `\n- This round replays one that ran at ${A.asOf}: see the PR as it was then. body: list the description's versions with ` +
+    `\`gh api graphql -f query='query{repository(owner:"<owner>",name:"<name>"){pullRequest(number:<n>){userContentEdits(first:100){nodes{editedAt diff}}}}}'\`; ` +
+    `each diff is the whole description from its editedAt on, so use the newest one at or before ${A.asOf}, and the current body when there are none. ` +
+    `previous: only comments created, and review bodies submitted, at or before ${A.asOf}; anything later did not exist for this round.` : ''),
   { label: 'scope', schema: SCOPE, model: M.scope, effort: 'low' })
 if (!scope) throw new Error('scope agent returned nothing')
 if (A.at) scope.head = A.at   // the pinned commit, whatever the PR's head is now
