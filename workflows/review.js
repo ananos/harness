@@ -1,7 +1,7 @@
 export const meta = {
   name: 'review',
   description: 'Review a PR the way the Claude Code team does: parallel finders, a vote per finding, a risk tier, a report; with fix:true it fixes and re-reviews until clean; posts only on post:true',
-  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, base, depth, fix, since, round, posted, post, voice, context, models}. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
+  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, base, depth, fix, since, round, posted, post, voice, context, models}. at pins the commit under review when the PR has moved past it. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
   phases: [
     { title: 'Scope', detail: 'sonnet reads the diff, intent, CLAUDE.md and REVIEW.md; sets the risk tier; on a re-review classifies every earlier finding' },
     { title: 'Find', detail: 'opus finders hunt bugs in parallel; a separate security lane; a verifier checks the description against the code' },
@@ -199,6 +199,8 @@ const target = A.target || 'the current branch'
 phase('Scope')
 const scope = await agent(
   `Scope a code review. Target: ${target}${A.base ? `, base ${A.base}` : ''}. Change nothing.\n` +
+  (A.at ? `- The commit under review is ${A.at}, checked out at HEAD. The PR may have moved past it or merged since: return head ${A.at}, and diff HEAD against the merge-base, never the PR's current head.\n` : '') +
+  '- repo: `gh repo view --json nameWithOwner --jq .nameWithOwner` in the checkout, never a name guessed from a path or a branch.\n' +
   '- If the target is a PR number or an open PR exists for the branch, read its title, body, author, draft state and head with `gh pr view --json`; return the body verbatim in body, cut at 16000 characters. Otherwise use the branch and its upstream default base.\n' +
   '- authorIsPerson: `gh api users/<login> --jq .type` is `User`. Bots, apps and organizations are not people.\n' +
   '- Fetch the base branch first (`git fetch origin <base>`) and return base as `origin/<base>`, so a stale local branch never widens the diff. Diff against the merge-base with it. List the files and count the changed lines.\n' +
@@ -211,6 +213,7 @@ const scope = await agent(
     `- rebased: true when \`git merge-base --is-ancestor ${A.since} HEAD\` fails.` : '- previous: empty. rebased: false.'),
   { label: 'scope', schema: SCOPE, model: M.scope, effort: 'low' })
 if (!scope) throw new Error('scope agent returned nothing')
+if (A.at) scope.head = A.at   // the pinned commit, whatever the PR's head is now
 
 const prior = Array.isArray(scope.previous) ? scope.previous : []
 const rebased = !!scope.rebased
