@@ -406,3 +406,16 @@ function responder({ scope: sc = scope, tier = 'medium', needsPerson = false, fi
   assert.match(calls.find(c => c.label === 'report').prompt, /1 reviewer agent returned nothing after a retry/)
   console.log('ok   review: retries an empty agent once and counts the ones still empty')
 }
+
+// 13. at pins the commit under review, whatever head the scope reads from the PR
+{
+  const { result, calls } = await run('review', { target: '42', at: 'feedfacefeedface' }, responder({}))
+  const sc = calls.find(c => c.label === 'scope').prompt
+  assert.match(sc, /The commit under review is feedfacefeedface, checked out at HEAD/)
+  assert.match(sc, /gh repo view --json nameWithOwner/)
+  assert.equal(result.head, 'feedfacefeedface')
+  assert.match(calls.find(c => /^finder-0/.test(c.label)).prompt, /\(brig-sh\/brig #42, feedfacefeedface\)/)
+  const plain = await run('review', '42', responder({}))
+  assert.doesNotMatch(plain.calls.find(c => c.label === 'scope').prompt, /The commit under review is/)
+  console.log('ok   review: at pins the reviewed commit and the repo comes from gh')
+}
