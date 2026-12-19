@@ -1,7 +1,7 @@
 export const meta = {
   name: 'review',
   description: 'Review a PR the way the Claude Code team does: parallel finders, a vote per finding, a risk tier, a report; with fix:true it fixes and re-reviews until clean; posts only on post:true',
-  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, asOf, base, depth, fix, since, round, posted, post, voice, context, models}. at pins the commit under review when the PR has moved past it; asOf (an ISO time) shows the PR description and earlier comments as they were then, for a replayed round. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
+  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, asOf, base, depth, passes, fix, since, round, posted, post, voice, context, models}. passes (1-3) runs find and vote that many times independently and merges them. at pins the commit under review when the PR has moved past it; asOf (an ISO time) shows the PR description and earlier comments as they were then, for a replayed round. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
   phases: [
     { title: 'Scope', detail: 'sonnet reads the diff, intent, CLAUDE.md and REVIEW.md; sets the risk tier; on a re-review classifies every earlier finding' },
     { title: 'Find', detail: 'opus finders hunt bugs in parallel; a separate security lane; a verifier checks the description against the code' },
@@ -48,6 +48,9 @@ const once = (prompt, opts) => agent(prompt, opts).then(r => r != null ? r :
     return again
   }))
 const SHAPE = { quick: { finders: 2, voters: 1 }, standard: { finders: 4, voters: 3 }, deep: { finders: 6, voters: 5 } }[DEPTH]
+// Independent find-and-vote passes merged into one list: separate runs
+// overlap far less than finders within one run do.
+const PASSES = Math.max(1, Math.min(3, Number(A.passes) || 1))
 if (!SHAPE) throw new Error(`depth must be quick, standard or deep, not ${DEPTH}`)
 const ROUND_CAP = A.roundCap || 3
 const FIX = !!A.fix
@@ -284,9 +287,9 @@ const NEEDED = Math.floor(SHAPE.voters / 2) + 1
 const rank = { important: 0, nit: 1, 'pre-existing': 2 }
 
 // One review pass over the diff since `since` at `head`: find, merge, vote.
-async function pass(round, since, head, posted) {
+async function pass(round, since, head, posted, p = 1) {
   const brief = briefFor(since, head)
-  const tag = `r${round}`
+  const tag = PASSES > 1 ? `r${round}p${p}` : `r${round}`
   const finders = ANGLES.slice(0, SHAPE.finders).map((angle, i) => () => once(
     `${brief}\nHunt for bugs in this change from one angle:\n${angle}\n${HOLD_FIND}`,
     { phase: 'Find', label: `finder-${i}-${tag}`, schema: FINDINGS, model: M.finder }))
@@ -352,6 +355,63 @@ async function pass(round, since, head, posted) {
   }
 }
 
+const GROUPS = {
+  type: 'object',
+  properties: { groups: { type: 'array', items: { type: 'array', items: { type: 'integer' } }, description: 'every index exactly once; one group per distinct defect' } },
+  required: ['groups'],
+}
+
+// passes > 1: the passes run side by side and their findings are merged.
+// A defect any pass agreed on is kept, at the highest severity any pass gave
+// it, with the number of passes that agreed; one every pass rejected stays
+// rejected. The verifier lists are joined.
+async function review(round, since, head, posted) {
+  if (PASSES === 1) return pass(round, since, head, posted)
+  const runs = (await parallel(Array.from({ length: PASSES }, (_, i) => () => pass(round, since, head, posted, i + 1)))).filter(Boolean)
+  const items = []
+  runs.forEach((r, i) => {
+    r.agreed.forEach(f => items.push(Object.assign({}, f, { pass: i + 1, agreedIn: true })))
+    r.rejected.forEach(f => items.push(Object.assign({}, f, { pass: i + 1, agreedIn: false })))
+  })
+  let groups = items.map((_, i) => [i])
+  if (items.length > 1) {
+    const g = await once(
+      `${PASSES} independent review passes over the same change reported these candidate defects. Group the ones that describe the same defect, ` +
+      'even when the line differs by a few or the words differ; a defect named by one pass only is a group of one. Return every index exactly once.\n' +
+      JSON.stringify(items.map((f, i) => ({ i, file: f.file, line: f.line, summary: f.summary })), null, 1),
+      { phase: 'Vote', label: `combine-r${round}`, schema: GROUPS, model: M.merge, effort: 'low' })
+    const flat = g && Array.isArray(g.groups) ? g.groups.flat() : []
+    if (flat.length === items.length && new Set(flat).size === items.length && flat.every(i => Number.isInteger(i) && i >= 0 && i < items.length)) {
+      groups = g.groups
+    } else {
+      const byLoc = {}
+      items.forEach((f, i) => { const k = `${f.file}:${f.line}`; (byLoc[k] = byLoc[k] || []).push(i) })
+      groups = Object.values(byLoc)
+    }
+  }
+  const agreed = [], rejected = []
+  groups.forEach(idx => {
+    const members = idx.map(i => items[i])
+    const yes = members.filter(f => f.agreedIn)
+    const pool = yes.length ? yes : members
+    const best = pool.slice().sort((a, b) => (rank[a.severity] - rank[b.severity]) || (b.votes - a.votes))[0]
+    const passes = new Set(yes.map(f => f.pass)).size
+    const merged = Object.assign({}, best, {
+      passes, of_passes: PASSES,
+      reasons: members.flatMap(f => (f.reasons || []).map(r => `pass ${f.pass}: ${r}`)),
+    })
+    delete merged.pass; delete merged.agreedIn
+    ;(yes.length ? agreed : rejected).push(merged)
+  })
+  agreed.sort((a, b) => (rank[a.severity] - rank[b.severity]) || (b.passes - a.passes) || (b.votes - a.votes))
+  const union = k => [...new Map(runs.flatMap(r => (r.verify && r.verify[k]) || []).map(x => [JSON.stringify(x), x])).values()]
+  return {
+    agreed, rejected,
+    dropped: runs.reduce((d, r) => ({ nonBug: d.nonBug + r.dropped.nonBug, repeats: d.repeats + r.dropped.repeats }), { nonBug: 0, repeats: 0 }),
+    verify: { verified: union('verified'), contradicted: union('contradicted'), untested: union('untested'), checks: union('checks'), notChecked: union('notChecked') },
+  }
+}
+
 // Rounds. Without fix, exactly one pass. With fix, a fixer applies the
 // important findings as fixup commits and the new diff is re-reviewed,
 // until clean, a finding survives for a person, or the round cap.
@@ -394,7 +454,7 @@ let repeatKeys = []
 let lastGate = null
 let reconsider = false
 while (true) {
-  const r = await pass(round, since, head, posted)
+  const r = await review(round, since, head, posted)
   verify = r.verify || verify
   rejected.push(...r.rejected)
   dropped.nonBug += r.dropped.nonBug
@@ -468,6 +528,7 @@ const report = await agent(
   (stillOpen.length ? '- A section "Still open from earlier rounds": one line per item, key, severity, the commit it was raised at, where it stands now and the note.\n' : '') +
   (settled.length ? '- A section "Settled": one line per item, key, fixed or gone, the line and the note.\n' : '') +
   '- One section per open finding, sorted as given: severity tag in brackets, file:line, summary, scenario, evidence, votes, and the class of bug when set so the author fixes every instance.\n' +
+  (PASSES > 1 ? `- The review ran ${PASSES} independent passes. For each finding, say how many found it as "found in k of ${PASSES} passes" (passes, of_passes); one found by every pass is the more certain.\n` : '') +
   (verify.verified.length ? '- A section "Verified": one line per claim and the file:line that supports it.\n' : '') +
   (verify.untested.length ? '- A section "Untested": one line per entry.\n' : '') +
   (verify.checks.length ? '- A section "Checks run": one line per command and result.\n' : '') +

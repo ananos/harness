@@ -432,3 +432,39 @@ function responder({ scope: sc = scope, tier = 'medium', needsPerson = false, fi
   assert.doesNotMatch(plain.calls.find(c => c.label === 'scope').prompt, /userContentEdits/)
   console.log('ok   review: asOf rewinds the description and the earlier comments for a replay')
 }
+
+// 15. passes:2 runs two find-and-vote passes side by side and merges them:
+// kept when any pass agreed, with how many did; rejected only when every pass rejected it
+{
+  const base = responder({})
+  const finds = { 1: { 0: [bug('a.go', 'x')], 1: [bug('c.go', 'z')] }, 2: { 0: [bug('a.go', 'x')], 1: [bug('b.go', 'y'), bug('c.go', 'z')] } }
+  const handler = ({ label, prompt }) => {
+    const p = Number((label.match(/-r\d+p(\d+)(-retry)?$/) || [])[1])
+    const plain = label.replace(/(-r\d+)p\d+/, '$1')
+    const f = plain.match(/^finder-(\d+)-r1$/)
+    if (f) return { findings: (finds[p] || {})[f[1]] || [] }
+    if (/^vote-/.test(plain)) return { real: !(p === 2 && /(b|c)\.go:1/.test(prompt)), reason: 'r' + p, severity: 'important' }
+    if (label === 'combine-r1') {
+      const list = JSON.parse(prompt.slice(prompt.indexOf('\n[') + 1))
+      const by = {}
+      list.forEach(x => { (by[x.file] = by[x.file] || []).push(x.i) })
+      return { groups: Object.values(by) }
+    }
+    return base({ label: plain, prompt })
+  }
+  const { result, calls } = await run('review', { target: '42', passes: 2 }, handler)
+  assert.deepEqual(byLabel(calls, /^finder-0-/).map(c => c.label).sort(), ['finder-0-r1p1', 'finder-0-r1p2'])
+  assert.equal(byLabel(calls, /^security-r1p\d$/).length, 2)
+  assert.equal(byLabel(calls, /^combine-r1$/).length, 1)
+  const byFile = Object.fromEntries(result.findings.map(f => [f.file, f]))
+  assert.deepEqual(Object.keys(byFile).sort(), ['a.go', 'c.go'])
+  assert.equal(byFile['a.go'].passes, 2)
+  assert.equal(byFile['c.go'].passes, 1)
+  assert.equal(byFile['a.go'].of_passes, 2)
+  assert.equal(result.rejected, 1)
+  assert.match(calls.find(c => c.label === 'report').prompt, /found in k of 2 passes/)
+  const one = await run('review', '42', responder({}))
+  assert.equal(byLabel(one.calls, /^combine-/).length, 0)
+  assert.ok(byLabel(one.calls, /^finder-0-r1$/).length === 1)
+  console.log('ok   review: two passes are merged; a defect any pass agreed on is kept with its pass count')
+}
