@@ -209,7 +209,12 @@ does code review][ccr]), scaled to one person's repos.
    does a finding the classifier skipped. After a rebase the whole diff is
    in scope again.
 2. **Find.** `depth` picks the fleet: `quick` 2 finders and 1 voter,
-   `standard` 4 and 3, `deep` 6 and 5. Each finder takes one angle
+   `standard` 4 and 3, `deep` 6 and 5. `passes` (1 to 3) runs find and vote
+   that many times side by side and merges the results: a defect any
+   pass agreed on is kept, at the highest severity a pass gave it, and the
+   report says in how many passes it was found. Separate runs overlap far
+   less than finders within one run, so two standard passes catch more
+   than one deep one for about the same cost. Each finder takes one angle
    (solves the stated problem, fits the system, breaks something else,
    tested for its failure modes, first incident, config and workflow
    lines) and must cite a file, a line and quoted evidence. A separate
