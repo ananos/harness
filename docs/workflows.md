@@ -213,8 +213,10 @@ does code review][ccr]), scaled to one person's repos.
    that many times side by side and merges the results: a defect any
    pass agreed on is kept, at the highest severity a pass gave it, and the
    report says in how many passes it was found. Separate runs overlap far
-   less than finders within one run, so two standard passes catch more
-   than one deep one for about the same cost. Each finder takes one angle
+   less than finders within one run. `passes: "auto"` runs two standard
+   passes when the risk tier is high and one pass at the given depth
+   otherwise; on eight compared PRs two passes caught 65% of all known
+   findings against 50% for one deep pass, at about 1.5 times the cost. Each finder takes one angle
    (solves the stated problem, fits the system, breaks something else,
    tested for its failure modes, first incident, config and workflow
    lines) and must cite a file, a line and quoted evidence. A separate

@@ -468,3 +468,19 @@ function responder({ scope: sc = scope, tier = 'medium', needsPerson = false, fi
   assert.ok(byLabel(one.calls, /^finder-0-r1$/).length === 1)
   console.log('ok   review: two passes are merged; a defect any pass agreed on is kept with its pass count')
 }
+
+// 16. passes:'auto' runs two standard passes on a high-risk change and one deep pass otherwise;
+// the draft records whether the round is clean
+{
+  const high = await run('review', { target: '42', depth: 'deep', passes: 'auto', post: 'draft' }, (c) => {
+    const plain = c.label.replace(/(-r\d+)p\d+/, '$1')
+    return responder({ tier: 'high' })({ label: plain, prompt: c.prompt })
+  })
+  assert.equal(byLabel(high.calls, /^finder-\d-r1p1$/).length, 4)
+  assert.equal(byLabel(high.calls, /^finder-\d-r1p2$/).length, 4)
+  const low = await run('review', { target: '42', depth: 'deep', passes: 'auto', post: 'draft' }, responder({ tier: 'medium' }))
+  assert.equal(byLabel(low.calls, /^finder-\d-r1$/).length, 6)
+  assert.equal(byLabel(low.calls, /p\d$/).length, 0)
+  assert.match(low.calls.find(c => c.label === 'post').prompt, /"clean": true, "important": 0/)
+  console.log('ok   review: passes auto goes by the risk tier; the draft says whether the round is clean')
+}

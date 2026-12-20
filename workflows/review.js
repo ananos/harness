@@ -1,7 +1,7 @@
 export const meta = {
   name: 'review',
   description: 'Review a PR the way the Claude Code team does: parallel finders, a vote per finding, a risk tier, a report; with fix:true it fixes and re-reviews until clean; posts only on post:true',
-  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, asOf, base, depth, passes, fix, since, round, posted, post, voice, context, models}. passes (1-3) runs find and vote that many times independently and merges them. at pins the commit under review when the PR has moved past it; asOf (an ISO time) shows the PR description and earlier comments as they were then, for a replayed round. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
+  whenToUse: 'A PR or branch someone else wrote, or your own before asking for a person. Args: PR number, branch, or {target, at, asOf, base, depth, passes, fix, since, round, posted, post, voice, context, models}. passes (1-3) runs find and vote that many times independently and merges them; auto runs two standard passes on a high-risk change and one at the given depth otherwise. at pins the commit under review when the PR has moved past it; asOf (an ISO time) shows the PR description and earlier comments as they were then, for a replayed round. context is text from the caller (test results, reviewer notes) quoted into every brief. post: true posts, "draft" writes the review to a .post.json file instead. voice names a skill the posted review is written with. Writes ~/.claude/harness/reports/review-*.md. /review-sweep runs it over every open PR.',
   phases: [
     { title: 'Scope', detail: 'sonnet reads the diff, intent, CLAUDE.md and REVIEW.md; sets the risk tier; on a re-review classifies every earlier finding' },
     { title: 'Find', detail: 'opus finders hunt bugs in parallel; a separate security lane; a verifier checks the description against the code' },
@@ -47,10 +47,13 @@ const once = (prompt, opts) => agent(prompt, opts).then(r => r != null ? r :
     if (again == null) empty.push(opts.label)
     return again
   }))
-const SHAPE = { quick: { finders: 2, voters: 1 }, standard: { finders: 4, voters: 3 }, deep: { finders: 6, voters: 5 } }[DEPTH]
+const SHAPES = { quick: { finders: 2, voters: 1 }, standard: { finders: 4, voters: 3 }, deep: { finders: 6, voters: 5 } }
+let SHAPE = SHAPES[DEPTH]
 // Independent find-and-vote passes merged into one list: separate runs
 // overlap far less than finders within one run do.
-const PASSES = Math.max(1, Math.min(3, Number(A.passes) || 1))
+// passes: 'auto' decides after the risk tier: two standard passes on a
+// high-risk change, one pass at the given depth on the rest.
+let PASSES = A.passes === 'auto' ? 1 : Math.max(1, Math.min(3, Number(A.passes) || 1))
 if (!SHAPE) throw new Error(`depth must be quick, standard or deep, not ${DEPTH}`)
 const ROUND_CAP = A.roundCap || 3
 const FIX = !!A.fix
@@ -259,6 +262,11 @@ const [tier, second] = await parallel([
 ])
 let risk = (tier && tier.tier) || 'medium'
 if (scope.ciFiles.length || scope.sensitive.length) risk = 'high'
+if (A.passes === 'auto' && risk === 'high') {
+  PASSES = 2
+  SHAPE = SHAPES.standard
+  log('high risk: two standard passes')
+}
 const needsPerson = risk !== 'low' || !!(second && second.needsPerson)
 const approvals = { low: 0, medium: 1, high: 2 }[risk]
 log(`${scope.repo}${scope.pr ? ' #' + scope.pr : ''}: ${scope.lines} lines, tier ${risk}, ${approvals} human approval(s) required`)
@@ -560,7 +568,7 @@ if (A.post && scope.pr && scope.authorIsPerson) {
     (settled.length ? `Settled:\n${JSON.stringify(settled.map(x => ({ KEY: x.key, status: x.status, file: x.atFile, line: x.atLine, note: x.note })), null, 1)}\n` : '')
   const head0 = DRAFT
     ? `Write the review for PR #${scope.pr} of ${scope.repo} to the file ${draftPath} (create the directory if needed) and post NOTHING: no gh call, no comment. ` +
-      `The file is the JSON body of a GitHub review request: {"repo": "${scope.repo}", "pr": ${scope.pr}, "commit_id": "${head}", "event": "COMMENT", "body": <the review body>, "comments": [{"path", "line", "side": "RIGHT", "body"} per inline comment]}. ` +
+      `The file is the JSON body of a GitHub review request: {"repo": "${scope.repo}", "pr": ${scope.pr}, "commit_id": "${head}", "event": "COMMENT", "clean": ${clean}, "important": ${important.length}, "body": <the review body>, "comments": [{"path", "line", "side": "RIGHT", "body"} per inline comment]}. ` +
       'Return posted false and the file path as draft. Markdown in the bodies, no emoji, no em-dashes.\n'
     : `Post the review to PR #${scope.pr} of ${scope.repo} as ONE review with inline comments and event COMMENT, never APPROVE or REQUEST_CHANGES: ` +
       `\`gh api repos/${scope.repo}/pulls/${scope.pr}/reviews\` with commit_id ${head}. Markdown, no emoji, no em-dashes.\n`
