@@ -276,8 +276,11 @@ does code review][ccr]), scaled to one person's repos.
    when it is not obvious, and the weight of each finding said at its end.
    The verdict is said in that voice from the facts, and the body never
    names a risk tier, an approval count or an agent, since the review is
-   posted as the reviewer. The markers, the tags and the still-open logic
-   stay the same, and nothing before the posting step sees the skill.
+   posted as the reviewer. On the poster's own PR (the `gh api user` login
+   is the author) the voiced body is the author's notes on their own
+   change instead: no greeting, no thanks, no handle, and every line in
+   the first person. The markers, the tags and the still-open logic stay
+   the same, and nothing before the posting step sees the skill.
 
 Manual re-review after the author pushes: `/review {"target": 42,
 "since": "<last reviewed sha>", "round": 2, "posted": [...]}`, where

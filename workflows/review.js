@@ -74,6 +74,7 @@ const SCOPE = {
     body: { type: 'string', description: 'the PR body verbatim, cut at 16000 characters; empty when there is no PR' },
     author: { type: 'string' },
     authorIsPerson: { type: 'boolean', description: 'gh api users/<login> says type User; false for bots and apps' },
+    viewer: { type: 'string', description: 'the login a posted review comes from: gh api user --jq .login' },
     draft: { type: 'boolean' },
     files: { type: 'array', items: { type: 'string' } },
     lines: { type: 'integer', description: 'added plus removed' },
@@ -209,6 +210,7 @@ const scope = await agent(
   '- repo: `gh repo view --json nameWithOwner --jq .nameWithOwner` in the checkout, never a name guessed from a path or a branch.\n' +
   '- If the target is a PR number or an open PR exists for the branch, read its title, body, author, draft state and head with `gh pr view --json`; return the body verbatim in body, cut at 16000 characters. Otherwise use the branch and its upstream default base.\n' +
   '- authorIsPerson: `gh api users/<login> --jq .type` is `User`. Bots, apps and organizations are not people.\n' +
+  '- viewer: `gh api user --jq .login`, the account a posted review comes from.\n' +
   '- Fetch the base branch first (`git fetch origin <base>`) and return base as `origin/<base>`, so a stale local branch never widens the diff. Diff against the merge-base with it. List the files and count the changed lines.\n' +
   '- Read CLAUDE.md or AGENTS.md at the root. Find every REVIEW.md whose directory contains a touched file and return its contents.\n' +
   '- gate: `make agent-gate` if it exists, else the build, lint and test commands for what the PR touches joined with &&, else empty.\n' +
@@ -586,6 +588,9 @@ if (A.post && scope.pr && scope.authorIsPerson) {
   // their location, Dropped since last round, Follow-ups. It states what was
   // done and never what was not: no tier, no approval count, no agent, no
   // "could not verify".
+  // On the poster's own PR the review is the author's notes on their own
+  // change: no thanks, no handle, first person.
+  const own = !!scope.viewer && String(scope.viewer).toLowerCase() === String(scope.author).toLowerCase()
   const voiceTag = f => f.severity === 'important' ? '[blocking]' : f.severity === 'pre-existing' ? '[follow-up]' : f.kind === 'design' ? '[suggestion]' : '[nit]'
   const voiceData =
     `New findings (KEY, tag, then the finding):\n${JSON.stringify(open.map(f => Object.assign({ KEY: key(f), tag: voiceTag(f) }, f)), null, 1)}\n` +
@@ -597,7 +602,9 @@ if (A.post && scope.pr && scope.authorIsPerson) {
   const prompt = VOICE
     ? head0 + voiceClean +
       `Load the \`${VOICE}\` skill first and write the body in that voice. The body follows this template exactly, in this order, leaving out a section that would be empty:\n` +
-      `1. One short greeting line thanking ${scope.author} by handle, half a sentence at most. Then the verdict in one sentence, in your own words (the facts: ${summary}).\n` +
+      (own
+        ? `1. This is ${scope.author}'s own PR and the review posts from that account, so the body is the author's notes on their own change. No greeting, no thanks, no handle. Open with the verdict in one first-person sentence, in your own words (the facts: ${summary}), saying what is left before merge.\n`
+        : `1. One short greeting line thanking ${scope.author} by handle, half a sentence at most. Then the verdict in one sentence, in your own words (the facts: ${summary}).\n`) +
       '2. "Verified": one line per check that was actually done, from the lists below: a claim checked at file:line, a command run and its result, a gate or CI result from the caller. Name the path or the check. Nothing that was not done appears anywhere.\n' +
       '3. "Findings": one line per new finding and per still-open item: the tag, then `file:line`, then the point in one or two sentences, a fix only when it is not obvious. A still-open item adds "still open since <sha7>". Sorted blocking, suggestion, nit.\n' +
       (settled.length ? '4. "Dropped since last round": one line per item below, `file:line` and whether the new commits fixed it or the line is gone.\n' : '') +
@@ -606,6 +613,7 @@ if (A.post && scope.pr && scope.authorIsPerson) {
       (reconsider ? 'Add one sentence after the verdict: this is the third round, and stepping back from the approach may serve better than one more fix. ' : '') +
       'Never: a risk tier, an approval count, who should review next, what a human must do, the word agent or bot, what was not checked, could not be run or could not be verified, the process of the review itself. ' +
       'The weight of a finding is its tag; no closing sentence about the findings in general.\n' +
+      (own ? 'Every line, inline comments too, is the author speaking about their own code: "I should", "this needs", never "you", never praise of the change, never a mention of the author.\n' : '') +
       'Inline comment: after the marker and the tag, the defect and what it does to a user or a reader, in one or two sentences of prose. Quote code only when the line itself does not show it. Suggest a change only when it is not obvious, in one line. ' +
       'For a still-open item, say "still open since <sha7>" and where it stands now. Nothing restates the diff.\n' +
       markers + voiceData
@@ -636,6 +644,7 @@ return {
   needsPerson,
   author: scope.author,
   authorIsPerson: scope.authorIsPerson,
+  own: A.post && scope.pr ? !!scope.viewer && String(scope.viewer).toLowerCase() === String(scope.author).toLowerCase() : false,
   draft: !!scope.draft,
   round,
   reconsider,
