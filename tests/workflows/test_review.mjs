@@ -301,6 +301,20 @@ function responder({ scope: sc = scope, tier = 'medium', needsPerson = false, fi
   assert.equal(plain.result.voice, '')
   const bad = await run('review', { target: '42', post: true, voice: '../x' }, responder({ finds: () => ({ findings: [bug('b.go', 'y')] }) }))
   assert.equal(bad.result.voice, '')
+  // on the poster's own PR the voiced review is the author's own notes: no thanks, no handle
+  const mine = await run('review', { target: '42', post: 'draft', voice: 'myvoice' },
+    responder({ scope: Object.assign({}, scope, { viewer: 'Someone' }), finds: () => ({ findings: [bug('b.go', 'y')] }) }))
+  const mp = mine.calls.find(c => c.label === 'post').prompt
+  assert.match(mp, /own PR and the review posts from that account/)
+  assert.match(mp, /never "you", never praise of the change/)
+  assert.doesNotMatch(mp, /thanking/)
+  assert.equal(mine.result.own, true)
+  const theirs = await run('review', { target: '42', post: 'draft', voice: 'myvoice' },
+    responder({ scope: Object.assign({}, scope, { viewer: 'reviewer' }), finds: () => ({ findings: [bug('b.go', 'y')] }) }))
+  const tp = theirs.calls.find(c => c.label === 'post').prompt
+  assert.match(tp, /thanking someone by handle/)
+  assert.doesNotMatch(tp, /own PR|never "you"/)
+  assert.equal(theirs.result.own, false)
   console.log('ok   review: voice writes the posted review with a skill, keeps the markers, touches nothing else')
 
 // 7e. context: text from the caller reaches every finder and the verifier as quoted data
